@@ -1,6 +1,6 @@
-import{MqttSignaling,createSessionSecret,normalizeSessionInput,sessionLabel}from"./signaling.js?v=0.3.3";
-import{PeerSession}from"./peer.js?v=0.3.3";
-import{TransferManager}from"./transfer.js?v=0.3.3";
+import{MqttSignaling,createSessionSecret,normalizeSessionInput,sessionLabel}from"./signaling.js?v=0.3.4";
+import{PeerSession}from"./peer.js?v=0.3.4";
+import{TransferManager}from"./transfer.js?v=0.3.4";
 const $=id=>document.getElementById(id);
 const ui={home:$("home-view"),connection:$("connection-view"),workspace:$("workspace-view"),shell:$("app-shell"),status:$("global-status"),joinToggle:$("join-toggle-btn"),joinForm:$("join-form"),joinInput:$("join-input"),role:$("room-role"),title:$("room-title"),detail:$("room-detail"),shareActions:$("share-actions"),share:$("share-btn"),copy:$("copy-btn"),code:$("session-code"),peerOrb:$("peer-orb"),peerState:$("peer-state"),peerDetail:$("peer-detail"),path:$("path-badge"),transferArea:$("transfer-area"),dropZone:$("drop-zone"),fileInput:$("file-input"),transferCard:$("transfer-card"),transferName:$("transfer-name"),transferMeta:$("transfer-meta"),transferState:$("transfer-state"),progressBar:$("progress-bar"),progressText:$("progress-text"),speedText:$("speed-text"),transferActions:$("transfer-actions"),incoming:$("incoming-card"),incomingName:$("incoming-name"),incomingMeta:$("incoming-meta"),accept:$("accept-file-btn"),reject:$("reject-file-btn"),signalingState:$("signaling-state"),rtcState:$("rtc-state"),channelState:$("channel-state"),sinkState:$("sink-state"),debug:$("debug-log"),leave:$("leave-btn"),installBanner:$("install-banner"),installBtn:$("install-btn"),installCopy:$("install-copy"),installDismiss:$("install-dismiss"),qr:$("qr-display"),homeCode:$("home-session-code"),pairingStatus:$("pairing-status"),scan:$("scan-qr-btn"),homeShare:$("home-share-btn"),homeCopy:$("home-copy-btn"),newCode:$("new-code-btn"),scanner:$("scanner-layer"),scannerVideo:$("qr-video"),scannerStatus:$("scan-status"),scannerClose:$("scan-close-btn"),scannerImage:$("scan-image-input"),backToQr:$("back-to-qr-btn"),transferQr:$("transfer-qr-btn"),backToSession:$("back-to-session-btn"),connectionNew:$("connection-new-btn"),connectionCode:$("connection-code"),transferCode:$("transfer-session-code")};
 let signaling=null,peer=null,transfers=null,secret="",shareUrl="",pendingIncoming=null,currentReceived=null,deferredInstallPrompt=null;
@@ -350,15 +350,16 @@ async function scanImage(file){
   finally{bitmap?.close?.();ui.scannerImage.value=""}
 }
 function bindTransfers(manager){const bind=(type,fn)=>manager.addEventListener(type,event=>{if(transfers===manager)fn(event)});
-  bind("incoming",event=>{showScene("transfer",{force:true});pendingIncoming=event.detail.meta;ui.incoming.classList.remove("hidden");ui.incomingName.textContent=pendingIncoming.name;ui.incomingMeta.textContent=humanSize(pendingIncoming.size)+" · "+((pendingIncoming.benchmark?"저장하지 않음":pendingIncoming.type)||"unknown type");log("incoming offer: "+pendingIncoming.name+" ("+pendingIncoming.size+" bytes)")});
+  bind("incoming",event=>{showScene("transfer",{force:true});pendingIncoming=event.detail.meta;ui.incoming.classList.remove("hidden");ui.incomingName.textContent=pendingIncoming.name;ui.incomingMeta.textContent=humanSize(pendingIncoming.size)+" · "+((pendingIncoming.benchmark?"저장하지 않음":pendingIncoming.type)||"unknown type");ui.accept.textContent=!pendingIncoming.benchmark&&typeof window.showSaveFilePicker==="function"?"저장 위치 선택":"받기";log("incoming offer: "+pendingIncoming.name+" ("+pendingIncoming.size+" bytes)")});
   bind("offered",event=>{showTransfer(event.detail.meta,"수락 대기");addCancelButton();log("file offered: "+event.detail.meta.name)});
   bind("sink",event=>{ui.sinkState.textContent=event.detail.kind;log("receive sink: "+event.detail.kind)});
   bind("progress",event=>updateProgress(event.detail));
   bind("awaiting-confirmation",event=>{ui.transferState.textContent="완료 확인 중";log("all chunks queued · waiting for receiver acknowledgement")});
-  bind("rejected",event=>{ui.transferState.textContent="거절됨";ui.transferActions.innerHTML="";log("file rejected: "+event.detail.reason)});
-  bind("cancelled",()=>{ui.transferState.textContent="취소됨";ui.transferActions.innerHTML="";ui.incoming.classList.add("hidden");log("transfer cancelled")});
-  bind("error",event=>{ui.transferState.textContent="Error";ui.transferActions.innerHTML="";log("transfer error: "+event.detail.error.message)});
-  bind("complete",async event=>{const direction=event.detail.direction,meta=event.detail.meta,result=event.detail.result;ui.transferState.textContent="완료";ui.progressBar.style.width="100%";ui.progressText.textContent="100% · "+humanSize(meta.size);ui.speedText.textContent=event.detail.rate||"—";ui.transferActions.innerHTML="";const mbps=event.detail.mbps;if(Number.isFinite(mbps))log((meta.benchmark?"network test":"file transfer")+" · "+direction+" · "+mbps.toFixed(1)+" Mbps · "+JSON.stringify(event.detail.diagnostics||{}));if(meta.benchmark){ui.transferState.textContent="속도 측정 완료";ui.speedText.textContent=event.detail.rate+" · "+mbps.toFixed(1)+" Mbps"}else if(direction==="receive"&&result?.blob){await showReceivedFile(meta,result)}else log("send complete")})
+  bind("rejected",event=>{ui.transferState.textContent=event.detail.reason==="declined"||event.detail.reason==="busy"?"거절됨":event.detail.reason;ui.transferActions.innerHTML="";log("file rejected: "+event.detail.reason)});
+  bind("cancelled",event=>{ui.transferState.textContent=event.detail.reason||"취소됨";ui.transferActions.innerHTML="";ui.incoming.classList.add("hidden");pendingIncoming=null;log("transfer cancelled"+(event.detail.reason?" · "+event.detail.reason:""))});
+  bind("error",event=>{ui.transferState.textContent=event.detail.error.message;ui.transferActions.innerHTML="";if(event.detail.direction==="receive"){ui.incoming.classList.add("hidden");pendingIncoming=null}log("transfer error: "+event.detail.error.message)});
+  bind("saving",()=>{ui.transferState.textContent="저장 마무리 중";ui.transferActions.innerHTML=""});
+  bind("complete",async event=>{const direction=event.detail.direction,meta=event.detail.meta,result=event.detail.result;ui.transferState.textContent="완료";ui.progressBar.style.width="100%";ui.progressText.textContent="100% · "+humanSize(meta.size);ui.speedText.textContent=event.detail.rate||"—";ui.transferActions.innerHTML="";const mbps=event.detail.mbps;if(Number.isFinite(mbps))log((meta.benchmark?"network test":"file transfer")+" · "+direction+" · "+mbps.toFixed(1)+" Mbps · "+JSON.stringify(event.detail.diagnostics||{}));if(meta.benchmark){ui.transferState.textContent="속도 측정 완료";ui.speedText.textContent=event.detail.rate+" · "+mbps.toFixed(1)+" Mbps"}else if(direction==="receive"&&result?.saved){ui.transferState.textContent="저장 완료";log("saved directly to selected file")}else if(direction==="receive"&&result?.blob){await showReceivedFile(meta,result)}else log("send complete")})
 }
 async function sendFile(file){if(!transfers||!file)return;try{showTransfer({name:file.name,size:file.size},"준비 중");const meta=transfers.offer(file);showTransfer(meta,"수락 대기");addCancelButton()}catch(error){log("send error: "+error.message)}}
 
@@ -390,8 +391,10 @@ for(const type of["dragleave","drop"])ui.dropZone.addEventListener(type,event=>{
 ui.dropZone.addEventListener("drop",event=>sendFile(event.dataTransfer?.files?.[0]));
 ui.accept.addEventListener("click",async()=>{
   if(!pendingIncoming)return;
-  try{showTransfer(pendingIncoming,"저장 준비");addCancelButton();ui.incoming.classList.add("hidden");await transfers.acceptIncoming();pendingIncoming=null}
-  catch(e){ui.transferState.textContent="받기 실패";log("receive setup error: "+e.message)}
+  const manager=transfers,meta=pendingIncoming;
+  try{showTransfer(meta,"저장 준비");addCancelButton();ui.incoming.classList.add("hidden");await manager.acceptIncoming()}
+  catch(e){ui.transferState.textContent=e.message;ui.transferActions.innerHTML="";log("receive setup error: "+e.message)}
+  finally{if(pendingIncoming===meta)pendingIncoming=null}
 });
 ui.reject.addEventListener("click",()=>{transfers?.rejectIncoming();pendingIncoming=null;ui.incoming.classList.add("hidden")});
 ui.leave.addEventListener("click",async()=>{
@@ -407,6 +410,6 @@ window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();def
 ui.installBtn.addEventListener("click",async()=>{if(deferredInstallPrompt){deferredInstallPrompt.prompt();await deferredInstallPrompt.userChoice;deferredInstallPrompt=null;ui.installBanner.classList.add("hidden")}});
 ui.installDismiss.addEventListener("click",()=>ui.installBanner.classList.add("hidden"));
 async function registerServiceWorker(){if(!("serviceWorker"in navigator))return;try{const r=await navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"});r.update().catch(()=>{})}catch(e){log("service worker: "+e.message)}}
-log("build v0.3.3");registerServiceWorker();
+log("build v0.3.4");registerServiceWorker();
 const inviteKey=normalizeSessionInput(location.hash);
 beginSession(inviteKey||normalizeSessionInput(saved(SAVE_KEY))||createSessionSecret(),{join:Boolean(inviteKey)});
