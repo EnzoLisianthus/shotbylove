@@ -1,20 +1,20 @@
-const CACHE="shotbylove-v0.3.3-shell";
+const CACHE="shotbylove-v0.3.4-shell";
 const CORE=[
   "./",
   "./index.html",
-  "./style.css?v=0.3.3",
+  "./style.css?v=0.3.4",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./src/app.js?v=0.3.3",
-  "./src/signaling.js?v=0.3.3",
-  "./src/peer.js?v=0.3.3",
-  "./src/transfer.js?v=0.3.3",
-  "./src/storage.js?v=0.3.3",
-  "./vendor/qrcode.min.js?v=0.3.3",
-  "./vendor/jsQR.js?v=0.3.3"
+  "./src/app.js?v=0.3.4",
+  "./src/signaling.js?v=0.3.4",
+  "./src/peer.js?v=0.3.4",
+  "./src/transfer.js?v=0.3.4",
+  "./src/storage.js?v=0.3.4",
+  "./vendor/qrcode.min.js?v=0.3.4",
+  "./vendor/jsQR.js?v=0.3.4"
 ];
 
 self.addEventListener("install",event=>{
