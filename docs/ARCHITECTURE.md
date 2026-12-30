@@ -10,7 +10,7 @@ GitHub Pages serves static HTML, CSS, JavaScript, QR libraries and the PWA servi
 2. A second browser scans the QR (external camera or bundled in-app scanner). The link immediately opens the same session.
 3. A short display label is derived from SHA-256, but only the full secret or link can be used to join.
 4. Each browser has a persistent local device identifier and a fresh random signaling client ID per tab.
-5. Both browsers derive the same `ntfy.sh` topic and authenticate signaling envelopes with HMAC-SHA256.
+5. Both browsers derive the same MQTT topic and encrypt signaling envelopes with AES-GCM, authenticated with HMAC-SHA256. A secure WebSocket connection is attempted to multiple public test brokers.
 6. Each browser announces its presence. An existing browser replies once to a new announcement.
 7. The lexicographically smaller active client ID makes the Offer; the other answers. There is no durable host/guest role.
 8. Targeted SDP/ICE messages are addressed to the active client ID.
