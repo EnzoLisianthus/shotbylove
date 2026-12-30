@@ -2,9 +2,10 @@
 // The file payload never uses these public testing brokers.
 const BROKERS=[
   "wss://broker.emqx.io:8084/mqtt",
+  "wss://test.mosquitto.org:8081/mqtt",
   "wss://mqtt.eclipseprojects.io:443/mqtt"
 ];
-const PROTOCOL_VERSION=2;
+const PROTOCOL_VERSION=3;
 const encoder=new TextEncoder();
 const decoder=new TextDecoder();
 const KEY_PATTERN=/^[A-Za-z0-9_-]{22}$/;
@@ -44,7 +45,7 @@ export async function sessionLabel(secret){
   return out.slice(0,4)+"-"+out.slice(4);
 }
 async function topicForSecret(secret){
-  const digest=await sha256("shotbylove:v0:"+secret);
+  const digest=await sha256("shotbylove:mqtt:v1:"+secret);
   return"sbl-"+hex(digest).slice(0,40);
 }
 
@@ -235,6 +236,7 @@ export class MqttSignaling extends EventTarget{
     this.deviceId=deviceId;
     this.clientId=makeClientId();
     this.topic="";
+    this.encryptionKey=null;
     this.seq=0;
     this.opened=false;
     this.closed=false;
@@ -245,6 +247,7 @@ export class MqttSignaling extends EventTarget{
   }
   async connect(){
     this.topic=await topicForSecret(this.secret);
+    this.encryptionKey=await crypto.subtle.importKey("raw",await sha256("shotbylove:signal-encryption:v1:"+this.secret),"AES-GCM",false,["encrypt","decrypt"]);
     if(this.closed)throw new Error("Signaling already closed");
     return new Promise((resolve,reject)=>{
       let finished=false;
@@ -284,7 +287,12 @@ export class MqttSignaling extends EventTarget{
     // Preserve arrival order even though WebCrypto HMAC verification is async.
     this.messageQueue=this.messageQueue.then(async()=>{
       if(this.closed)return;
-      const message=JSON.parse(raw);
+      const envelope=JSON.parse(raw);
+      if(typeof envelope.iv!=="string"||typeof envelope.ct!=="string")return;
+      const iv=base64UrlToBytes(envelope.iv);
+      if(iv.length!==12)return;
+      const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv,additionalData:encoder.encode(this.topic)},this.encryptionKey,base64UrlToBytes(envelope.ct));
+      const message=JSON.parse(decoder.decode(plain));
       if(message.from===this.clientId||message.v!==PROTOCOL_VERSION||message.room!==this.topic)return;
       if(!Number.isFinite(message.ts)||Math.abs(Date.now()-message.ts)>120000)return;
       if(typeof message.from!=="string"||!Number.isSafeInteger(message.seq)||message.seq<=0)return;
@@ -304,7 +312,9 @@ export class MqttSignaling extends EventTarget{
     const message={v:PROTOCOL_VERSION,room:this.topic,from:this.clientId,seq:++this.seq,ts:Date.now(),type,payload};
     message.sig=await hmac(this.secret,canonical(message));
     if(this.closed)throw new Error("Signaling closed");
-    const raw=JSON.stringify(message);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:encoder.encode(this.topic)},this.encryptionKey,encoder.encode(JSON.stringify(message)));
+    const raw=JSON.stringify({iv:bytesToBase64Url(iv),ct:bytesToBase64Url(new Uint8Array(ct))});
     const delivered=this.brokers.map(b=>b.publish(raw)).some(Boolean);
     if(!delivered)throw new Error("All signaling brokers are disconnected");
   }
