@@ -1,20 +1,20 @@
-const CACHE="shotbylove-v0.3.0-shell";
+const CACHE="shotbylove-v0.3.1-shell";
 const CORE=[
   "./",
   "./index.html",
-  "./style.css?v=0.3.0",
+  "./style.css?v=0.3.1",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./src/app.js?v=0.3.0",
-  "./src/signaling.js?v=0.3.0",
-  "./src/peer.js?v=0.3.0",
-  "./src/transfer.js?v=0.3.0",
+  "./src/app.js?v=0.3.1",
+  "./src/signaling.js?v=0.3.1",
+  "./src/peer.js?v=0.3.1",
+  "./src/transfer.js?v=0.3.1",
   "./src/storage.js",
-  "./vendor/qrcode.min.js?v=0.3.0",
-  "./vendor/jsQR.js?v=0.3.0"
+  "./vendor/qrcode.min.js?v=0.3.1",
+  "./vendor/jsQR.js?v=0.3.1"
 ];
 
 self.addEventListener("install",event=>{
@@ -25,7 +25,7 @@ self.addEventListener("install",event=>{
 self.addEventListener("activate",event=>{
   event.waitUntil((async()=>{
     for(const key of await caches.keys()){
-      if(key!==CACHE)await caches.delete(key);
+      if(key.startsWith("shotbylove-")&&key!==CACHE)await caches.delete(key);
     }
     await self.clients.claim();
   })());
