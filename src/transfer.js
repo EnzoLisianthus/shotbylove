@@ -1,6 +1,7 @@
-import{createReceiveSink}from"./storage.js?v=0.3.2";
+import{createReceiveSink}from"./storage.js?v=0.3.3";
 const HIGH_WATER=8*1024*1024;
-const READ_BATCH=2*1024*1024;
+const READ_BATCH=4*1024*1024;
+const BENCHMARK_SIZE=256*1024*1024;
 const RECEIVE_WINDOW=32*1024*1024;
 const ACK_INTERVAL=2*1024*1024;
 const UI_INTERVAL=120;
@@ -41,7 +42,7 @@ export class TransferManager extends EventTarget{
 
   async dispose(){
     this.disposed=true;
-    if(this.outgoing){this.outgoing.cancelled=true;this.outgoing.wakeCredit?.()}
+    if(this.outgoing){clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.()}
     const incoming=this.incoming;
     this.incoming=null;
     this.outgoing=null;
@@ -61,7 +62,9 @@ export class TransferManager extends EventTarget{
     const state=this.incoming;
     const offset=state.received;
     if(offset+data.byteLength>state.meta.size)throw new Error("Received data exceeds declared file size.");
+    const writeStart=performance.now();
     await state.sink.write(offset,data);
+    state.writeWaitMs+=performance.now()-writeStart;
     if(this.incoming!==state||this.disposed)return;
     state.received+=data.byteLength;
 
@@ -75,17 +78,24 @@ export class TransferManager extends EventTarget{
 
   async onControl(message){
     switch(message.t){
-      case"file-offer":
-        if(this.incoming){
+      case"benchmark-offer":
+      case"file-offer":{
+        const benchmark=message.t==="benchmark-offer";
+        if(!message.meta||typeof message.meta.id!=="string"||!Number.isSafeInteger(message.meta.size)||message.meta.size<0||(benchmark&&message.meta.size!==BENCHMARK_SIZE))return;
+        if(this.incoming||(benchmark&&this.outgoing)||this.outgoing?.meta.benchmark){
           control(this.channel,{t:"file-reject",id:message.meta.id,reason:"busy"});
           return;
         }
-        this.incoming={meta:message.meta,accepted:false,sink:null,received:0,startedAt:0,lastAck:0,lastUi:0};
-        this.emit("incoming",{meta:message.meta});
+        const meta={...message.meta,benchmark};
+        if(benchmark){meta.name="네트워크 속도 테스트";meta.type="저장하지 않음"}
+        this.incoming={meta,accepted:false,sink:null,received:0,startedAt:0,lastAck:0,lastUi:0,writeWaitMs:0};
+        this.emit("incoming",{meta});
         break;
+      }
 
       case"file-accept":
         if(this.outgoing?.meta.id===message.id&&!this.outgoing.accepted){
+          clearTimeout(this.outgoing.offerTimer);
           this.outgoing.accepted=true;
           this.outgoing.flow=message.flow===1;
           this.sendChunks().catch(error=>this.emit("error",{error}));
@@ -104,6 +114,7 @@ export class TransferManager extends EventTarget{
 
       case"file-reject":
         if(this.outgoing?.meta.id===message.id){
+          clearTimeout(this.outgoing.offerTimer);
           this.emit("rejected",{id:message.id,reason:message.reason||"declined"});
           this.outgoing=null;
         }
@@ -127,7 +138,7 @@ export class TransferManager extends EventTarget{
 
         const result=await state.sink.finish();
         control(this.channel,{t:"file-received",id:state.meta.id,size:state.received});
-        this.emit("complete",{direction:"receive",meta:state.meta,result,rate:this.rate(state,state.received)});
+        this.emit("complete",{direction:"receive",meta:state.meta,result,rate:this.rate(state,state.received),mbps:this.mbps(state,state.received),diagnostics:{writeMs:Math.round(state.writeWaitMs)}});
         this.incoming=null;
         break;
       }
@@ -139,7 +150,7 @@ export class TransferManager extends EventTarget{
             return;
           }
           const meta=this.outgoing.meta;
-          this.emit("complete",{direction:"send",meta,rate:this.rate(this.outgoing,meta.size)});
+          this.emit("complete",{direction:"send",meta,rate:this.rate(this.outgoing,meta.size),mbps:this.mbps(this.outgoing,meta.size),diagnostics:this.outgoing.metrics});
           this.outgoing=null;
         }
         break;
@@ -151,26 +162,39 @@ export class TransferManager extends EventTarget{
           this.emit("cancelled",{direction:"receive",id:message.id});
         }
         if(this.outgoing?.meta.id===message.id){
-          this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null;
+          clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null;
           this.emit("cancelled",{direction:"send",id:message.id});
         }
         break;
     }
   }
 
-  offer(file){
-    if(this.outgoing)throw new Error("A file is already being sent.");
-    const meta={id:id(),name:file.name,size:file.size,type:file.type,lastModified:file.lastModified,chunkSize:this.chunkSize,flow:1};
-    this.outgoing={file,meta,accepted:false,cancelled:false,offset:0,startedAt:0,acknowledged:0,flow:false,lastUi:0,wakeCredit:null};
-    control(this.channel,{t:"file-offer",meta});
+  offer(file,benchmark=false){
+    if(this.outgoing||(benchmark&&this.incoming)||this.incoming?.meta.benchmark)throw new Error("Another transfer is already active.");
+    const meta={id:id(),name:file.name,size:file.size,type:file.type,lastModified:file.lastModified,chunkSize:this.chunkSize,flow:1,benchmark};
+    this.outgoing={file,meta,accepted:false,cancelled:false,offset:0,startedAt:0,acknowledged:0,flow:false,lastUi:0,wakeCredit:null,metrics:{readWaitMs:0,bufferWaitMs:0,creditWaitMs:0}};
+    const state=this.outgoing;
+    control(this.channel,{t:benchmark?"benchmark-offer":"file-offer",meta});
+    if(benchmark)state.offerTimer=setTimeout(()=>{
+      if(this.outgoing===state&&!state.accepted){this.outgoing=null;try{control(this.channel,{t:"cancel",id:meta.id})}catch{} this.emit("error",{error:new Error("속도 테스트 응답 없음. 상대 기기의 버전을 확인하세요.")})}
+    },45000);
     this.emit("offered",{meta});
     return meta;
+  }
+
+  offerBenchmark(){
+    if(this.incoming||this.outgoing)throw new Error("다른 전송이 진행 중입니다.");
+    const data=new Uint8Array(READ_BATCH);
+    for(let i=0;i<data.length;i+=65536)crypto.getRandomValues(data.subarray(i,i+65536));
+    const source={name:"네트워크 속도 테스트",size:BENCHMARK_SIZE,type:"application/octet-stream",lastModified:Date.now(),
+      slice:(start,end)=>({arrayBuffer:async()=>end-start===data.length?data.buffer:data.buffer.slice(0,end-start)})};
+    return this.offer(source,true);
   }
 
   async acceptIncoming(){
     if(!this.incoming||this.incoming.accepted)return;
     const state=this.incoming;
-    state.sink=await createReceiveSink(state.meta);
+    state.sink=state.meta.benchmark?{kind:"network-test",write:async()=>{},finish:async()=>({kind:"network-test"}),abort:async()=>{}}:await createReceiveSink(state.meta);
     if(this.disposed||this.incoming!==state){await state.sink.abort();return}
     state.accepted=true;
     state.startedAt=performance.now();
@@ -189,13 +213,15 @@ export class TransferManager extends EventTarget{
     if(!active)return;
     const activeId=active.meta.id;
     control(this.channel,{t:"cancel",id:activeId});
-    if(this.outgoing?.meta.id===activeId){this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null}
+    if(this.outgoing?.meta.id===activeId){clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null}
     if(this.incoming?.meta.id===activeId){const incoming=this.incoming;this.incoming=null;incoming.sink?.abort()}
   }
 
   rate(state,loaded){
     return humanRate(loaded/Math.max(.001,(performance.now()-state.startedAt)/1000));
   }
+
+  mbps(state,loaded){return loaded*8/1e6/Math.max(.001,(performance.now()-state.startedAt)/1000)}
 
   progress(state,direction,loaded){
     const now=performance.now();
@@ -231,18 +257,28 @@ export class TransferManager extends EventTarget{
     if(!state?.accepted)return;
     state.startedAt=performance.now();
 
+    const read=start=>{
+      if(start>=state.file.size)return null;
+      const p=state.file.slice(start,Math.min(start+READ_BATCH,state.file.size)).arrayBuffer().then(buffer=>new Uint8Array(buffer));
+      p.catch(()=>{});
+      return p;
+    };
     try{
+      let next=read(0);
       while(state.offset<state.file.size){
         if(state.cancelled||this.disposed)return;
         if(this.channel.readyState!=="open")throw new Error("Data channel closed during transfer.");
         const base=state.offset,end=Math.min(base+READ_BATCH,state.file.size);
-        const slab=new Uint8Array(await state.file.slice(base,end).arrayBuffer());
+        const readStart=performance.now();
+        const slab=await next;
+        state.metrics.readWaitMs+=performance.now()-readStart;
+        next=read(end);
         for(let pos=0;pos<slab.length;){
           if(state.cancelled||this.disposed)return;
           if(this.channel.readyState!=="open")throw new Error("Data channel closed during transfer.");
           const chunk=slab.subarray(pos,Math.min(pos+this.chunkSize,slab.length));
-          if(state.flow&&state.offset+chunk.byteLength-state.acknowledged>RECEIVE_WINDOW)await this.waitForCredit(state,chunk.byteLength);
-          if(this.channel.bufferedAmount>HIGH_WATER)await this.waitForDrain();
+          if(state.flow&&state.offset+chunk.byteLength-state.acknowledged>RECEIVE_WINDOW){const t=performance.now();await this.waitForCredit(state,chunk.byteLength);state.metrics.creditWaitMs+=performance.now()-t}
+          if(this.channel.bufferedAmount>HIGH_WATER){const t=performance.now();await this.waitForDrain();state.metrics.bufferWaitMs+=performance.now()-t}
           if(state.cancelled||this.disposed)return;
           this.channel.send(chunk);
           pos+=chunk.byteLength;state.offset+=chunk.byteLength;

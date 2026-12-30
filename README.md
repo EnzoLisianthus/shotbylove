@@ -2,7 +2,7 @@
 
 QR-first peer-to-peer file transfer with a focused, app-style mobile experience.
 
-## v0.3.2
+## v0.3.3
 
 The UI has three distinct scenes:
 
@@ -30,9 +30,11 @@ For iOS, install through Safari's **Share → Add to Home Screen**. For Android,
 - Peer negotiation is rebuilt after a connection is interrupted
 - The startup signaling race (signaling connected before the peer exists) is guarded
 - AES-GCM-encrypted and HMAC-authenticated signaling over multiple public MQTT WebSocket test brokers, with automatic reconnection
-- Ordered WebRTC DataChannel with negotiated chunks up to 256 KiB, 2 MiB batched reads and OPFS writes, bounded send/receive flow control, receiving consent, OPFS/memory fallback and receiver-confirmed transfer progress
+- Ordered WebRTC DataChannel with negotiated chunks up to 256 KiB, 4 MiB prefetched reads and pipelined 2 MiB OPFS writes, bounded send/receive flow control, receiving consent, OPFS/memory fallback and receiver-confirmed transfer progress
 
 **Limitations:** Public signaling brokers are best-effort development infrastructure; availability is not guaranteed. Both peers need at least one broker in common. STUN without TURN cannot connect every network pair. An interrupted file must be resent; partial-file resume is not implemented. The short display code is only a visual label, not an entry key. A full QR link or 22-character session secret is required.
+
+A consent-based 256 MiB network speed test uses generated data without accessing files or saving the received bytes. It measures WebRTC data-channel throughput; compare with iperf3 to investigate bottlenecks.
 
 ### Development
 
