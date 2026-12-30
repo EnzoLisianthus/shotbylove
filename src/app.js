@@ -1,6 +1,6 @@
-import{NtfySignaling,createSessionSecret,normalizeSessionInput,sessionLabel}from"./signaling.js?v=0.3.0";
-import{PeerSession}from"./peer.js?v=0.3.0";
-import{TransferManager}from"./transfer.js?v=0.3.0";
+import{MqttSignaling,createSessionSecret,normalizeSessionInput,sessionLabel}from"./signaling.js?v=0.3.1";
+import{PeerSession}from"./peer.js?v=0.3.1";
+import{TransferManager}from"./transfer.js?v=0.3.1";
 const $=id=>document.getElementById(id);
 const ui={home:$("home-view"),connection:$("connection-view"),workspace:$("workspace-view"),shell:$("app-shell"),status:$("global-status"),joinToggle:$("join-toggle-btn"),joinForm:$("join-form"),joinInput:$("join-input"),role:$("room-role"),title:$("room-title"),detail:$("room-detail"),shareActions:$("share-actions"),share:$("share-btn"),copy:$("copy-btn"),code:$("session-code"),peerOrb:$("peer-orb"),peerState:$("peer-state"),peerDetail:$("peer-detail"),path:$("path-badge"),transferArea:$("transfer-area"),dropZone:$("drop-zone"),fileInput:$("file-input"),transferCard:$("transfer-card"),transferName:$("transfer-name"),transferMeta:$("transfer-meta"),transferState:$("transfer-state"),progressBar:$("progress-bar"),progressText:$("progress-text"),speedText:$("speed-text"),transferActions:$("transfer-actions"),incoming:$("incoming-card"),incomingName:$("incoming-name"),incomingMeta:$("incoming-meta"),accept:$("accept-file-btn"),reject:$("reject-file-btn"),signalingState:$("signaling-state"),rtcState:$("rtc-state"),channelState:$("channel-state"),sinkState:$("sink-state"),debug:$("debug-log"),leave:$("leave-btn"),installBanner:$("install-banner"),installBtn:$("install-btn"),installCopy:$("install-copy"),installDismiss:$("install-dismiss"),qr:$("qr-display"),homeCode:$("home-session-code"),pairingStatus:$("pairing-status"),scan:$("scan-qr-btn"),homeShare:$("home-share-btn"),homeCopy:$("home-copy-btn"),newCode:$("new-code-btn"),scanner:$("scanner-layer"),scannerVideo:$("qr-video"),scannerStatus:$("scan-status"),scannerClose:$("scan-close-btn"),scannerImage:$("scan-image-input"),backToQr:$("back-to-qr-btn"),transferQr:$("transfer-qr-btn"),backToSession:$("back-to-session-btn"),connectionNew:$("connection-new-btn"),connectionCode:$("connection-code"),transferCode:$("transfer-session-code")};
 let signaling=null,peer=null,transfers=null,secret="",shareUrl="",pendingIncoming=null,currentReceived=null,deferredInstallPrompt=null;
@@ -256,7 +256,7 @@ async function beginSession(input,{join=false}={}){
   ui.homeCode.textContent="준비 중";ui.code.textContent="—";renderQR();
   const label=await sessionLabel(key);if(stamp!==generation)return;
   ui.homeCode.textContent=label;ui.code.textContent=label;ui.connectionCode.textContent=label;ui.transferCode.textContent=label;
-  const s=new NtfySignaling(key,deviceId);signaling=s;
+  const s=new MqttSignaling(key,deviceId);signaling=s;
   s.addEventListener("state",event=>{
     if(stamp!==generation||signaling!==s)return;
     ui.signalingState.textContent=event.detail;log("signaling: "+event.detail);
@@ -270,9 +270,11 @@ async function beginSession(input,{join=false}={}){
   }catch(e){
     if(stamp!==generation)return;
     log("signaling error: "+e.message);
-    ui.status.textContent="오프라인";ui.peerState.textContent="연결 실패";
-    ui.peerDetail.textContent="네트워크 확인 필요";
-    ui.pairingStatus.textContent="네트워크 확인 필요";
+    s.close();
+    ui.signalingState.textContent="unavailable";
+    ui.status.textContent="재연결";ui.peerState.textContent="연결 서버 접속 실패";
+    ui.peerDetail.textContent="자동 재시도 중";
+    ui.pairingStatus.textContent="연결 서버 재접속 중";
     networkRetry=setTimeout(()=>{if(stamp===generation)beginSession(secret,{join:currentScene==="connecting"})},12000);
   }
 }
@@ -404,6 +406,6 @@ window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();def
 ui.installBtn.addEventListener("click",async()=>{if(deferredInstallPrompt){deferredInstallPrompt.prompt();await deferredInstallPrompt.userChoice;deferredInstallPrompt=null;ui.installBanner.classList.add("hidden")}});
 ui.installDismiss.addEventListener("click",()=>ui.installBanner.classList.add("hidden"));
 async function registerServiceWorker(){if(!("serviceWorker"in navigator))return;try{const r=await navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"});r.update().catch(()=>{})}catch(e){log("service worker: "+e.message)}}
-log("build v0.3.0");registerServiceWorker();
+log("build v0.3.1");registerServiceWorker();
 const inviteKey=normalizeSessionInput(location.hash);
 beginSession(inviteKey||normalizeSessionInput(saved(SAVE_KEY))||createSessionSecret(),{join:Boolean(inviteKey)});
