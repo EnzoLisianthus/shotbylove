@@ -125,7 +125,7 @@ export class PeerSession extends EventTarget{
     if(this.channel)return;
     this.channel=channel;
     channel.binaryType="arraybuffer";
-    channel.bufferedAmountLowThreshold=4*1024*1024;
+    channel.bufferedAmountLowThreshold=6*1024*1024;
     channel.addEventListener("open",()=>{
       if(!this.closed)this.dispatchEvent(new CustomEvent("channel",{detail:channel}));
     });
