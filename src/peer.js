@@ -125,7 +125,7 @@ export class PeerSession extends EventTarget{
     if(this.channel)return;
     this.channel=channel;
     channel.binaryType="arraybuffer";
-    channel.bufferedAmountLowThreshold=1024*1024;
+    channel.bufferedAmountLowThreshold=4*1024*1024;
     channel.addEventListener("open",()=>{
       if(!this.closed)this.dispatchEvent(new CustomEvent("channel",{detail:channel}));
     });
@@ -138,7 +138,7 @@ export class PeerSession extends EventTarget{
   safeChunkSize(){
     const max=this.pc.sctp?.maxMessageSize;
     if(!max||max===Infinity||max===0)return 32*1024;
-    return Math.max(4*1024,Math.min(32*1024,Math.floor(max*.5)));
+    return Math.max(1,Math.min(256*1024,Math.floor(max)));
   }
 
   async connectionPath(){
@@ -149,7 +149,7 @@ export class PeerSession extends EventTarget{
       if(!selected)stats.forEach(report=>{if(report.type==="candidate-pair"&&report.nominated&&report.state==="succeeded")selected=report});
       if(!selected)return"Unknown";
       const local=stats.get(selected.localCandidateId),remote=stats.get(selected.remoteCandidateId);
-      return local?.candidateType==="relay"||remote?.candidateType==="relay"?"Relay":"Direct";
+      return local?.candidateType==="relay"||remote?.candidateType==="relay"?"Relay":local?.candidateType==="host"&&remote?.candidateType==="host"?"Direct (host)":"Direct";
     }catch{return"Unknown"}
   }
 
