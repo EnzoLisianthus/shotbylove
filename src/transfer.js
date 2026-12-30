@@ -1,4 +1,4 @@
-import{createReceiveSink}from"./storage.js?v=0.3.3";
+import{createReceiveSink}from"./storage.js?v=0.3.4";
 const HIGH_WATER=8*1024*1024;
 const READ_BATCH=4*1024*1024;
 const BENCHMARK_SIZE=256*1024*1024;
@@ -49,6 +49,15 @@ export class TransferManager extends EventTarget{
     if(incoming?.sink)await incoming.sink.abort();
   }
 
+  async failIncoming(state,error){
+    if(this.incoming!==state)return;
+    this.incoming=null;
+    const reason=error?.message||String(error);
+    try{control(this.channel,{t:state.accepted?"cancel":"file-reject",id:state.meta.id,reason})}catch{}
+    this.emit("error",{direction:"receive",id:state.meta.id,error});
+    try{await state.sink?.abort()}catch{}
+  }
+
   async onMessage(data){
     if(this.disposed)return;
     if(typeof data==="string"){
@@ -60,20 +69,20 @@ export class TransferManager extends EventTarget{
     if(!(data instanceof ArrayBuffer)||!this.incoming?.accepted)return;
 
     const state=this.incoming;
-    const offset=state.received;
-    if(offset+data.byteLength>state.meta.size)throw new Error("Received data exceeds declared file size.");
-    const writeStart=performance.now();
-    await state.sink.write(offset,data);
-    state.writeWaitMs+=performance.now()-writeStart;
-    if(this.incoming!==state||this.disposed)return;
-    state.received+=data.byteLength;
-
-    this.progress(state,"receive",state.received);
-    if(state.meta.flow===1&&(state.received-state.lastAck>=ACK_INTERVAL||state.received===state.meta.size)){
-      state.lastAck=state.received;
-      control(this.channel,{t:"file-progress",id:state.meta.id,loaded:state.received});
-    }
-
+    try{
+      const offset=state.received;
+      if(offset+data.byteLength>state.meta.size)throw new Error("Received data exceeds declared file size.");
+      const writeStart=performance.now();
+      await state.sink.write(offset,data);
+      state.writeWaitMs+=performance.now()-writeStart;
+      if(this.incoming!==state||this.disposed)return;
+      state.received+=data.byteLength;
+      this.progress(state,"receive",state.received);
+      if(state.meta.flow===1&&(state.received-state.lastAck>=ACK_INTERVAL||state.received===state.meta.size)){
+        state.lastAck=state.received;
+        control(this.channel,{t:"file-progress",id:state.meta.id,loaded:state.received});
+      }
+    }catch(error){await this.failIncoming(state,error)}
   }
 
   async onControl(message){
@@ -124,22 +133,16 @@ export class TransferManager extends EventTarget{
         const state=this.incoming;
         if(!state||!state.accepted||state.meta.id!==message.id)return;
 
-        if(state.received!==state.meta.size){
-          const received=state.received;
-          const expected=state.meta.size;
-          await state.sink.abort();
+        try{
+          if(state.received!==state.meta.size)throw new Error("Received byte count mismatch: "+state.received+" / "+state.meta.size);
+          state.finishing=true;
+          this.emit("saving",{direction:"receive",id:state.meta.id});
+          const result=await state.sink.finish();
+          if(this.incoming!==state||this.disposed)return;
           this.incoming=null;
-          this.emit("error",{error:new Error(
-            "Received byte count mismatch: "+received+" / "+expected+
-            " ("+Math.max(0,expected-received)+" bytes missing)."
-          )});
-          return;
-        }
-
-        const result=await state.sink.finish();
-        control(this.channel,{t:"file-received",id:state.meta.id,size:state.received});
-        this.emit("complete",{direction:"receive",meta:state.meta,result,rate:this.rate(state,state.received),mbps:this.mbps(state,state.received),diagnostics:{writeMs:Math.round(state.writeWaitMs)}});
-        this.incoming=null;
+          try{control(this.channel,{t:"file-received",id:state.meta.id,size:state.received})}catch{}
+          this.emit("complete",{direction:"receive",meta:state.meta,result,rate:this.rate(state,state.received),mbps:this.mbps(state,state.received),diagnostics:{writeMs:Math.round(state.writeWaitMs)}});
+        }catch(error){await this.failIncoming(state,error)}
         break;
       }
 
@@ -157,13 +160,13 @@ export class TransferManager extends EventTarget{
 
       case"cancel":
         if(this.incoming?.meta.id===message.id){
-          await this.incoming.sink?.abort();
-          this.incoming=null;
-          this.emit("cancelled",{direction:"receive",id:message.id});
+          const state=this.incoming;this.incoming=null;
+          this.emit("cancelled",{direction:"receive",id:message.id,reason:message.reason});
+          try{await state.sink?.abort()}catch{}
         }
         if(this.outgoing?.meta.id===message.id){
           clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null;
-          this.emit("cancelled",{direction:"send",id:message.id});
+          this.emit("cancelled",{direction:"send",id:message.id,reason:message.reason});
         }
         break;
     }
@@ -192,29 +195,40 @@ export class TransferManager extends EventTarget{
   }
 
   async acceptIncoming(){
-    if(!this.incoming||this.incoming.accepted)return;
+    if(!this.incoming||this.incoming.accepted||this.incoming.accepting)return;
     const state=this.incoming;
-    state.sink=state.meta.benchmark?{kind:"network-test",write:async()=>{},finish:async()=>({kind:"network-test"}),abort:async()=>{}}:await createReceiveSink(state.meta);
-    if(this.disposed||this.incoming!==state){await state.sink.abort();return}
-    state.accepted=true;
-    state.startedAt=performance.now();
-    this.emit("sink",{kind:state.sink.kind});
-    control(this.channel,{t:"file-accept",id:state.meta.id,flow:state.meta.flow===1?1:0});
+    state.accepting=true;
+    try{
+      state.sink=state.meta.benchmark?{kind:"network-test",write:async()=>{},finish:async()=>({kind:"network-test"}),abort:async()=>{}}:await createReceiveSink(state.meta);
+      if(this.disposed||this.incoming!==state){await state.sink.abort();return}
+      state.accepted=true;
+      state.startedAt=performance.now();
+      this.emit("sink",{kind:state.sink.kind});
+      control(this.channel,{t:"file-accept",id:state.meta.id,flow:state.meta.flow===1?1:0});
+    }catch(error){
+      if(this.incoming!==state)return;
+      if(error?.name==="AbortError"&&!state.accepted){
+        this.rejectIncoming("저장 위치 선택 취소");
+        this.emit("cancelled",{direction:"receive",id:state.meta.id});
+      }else await this.failIncoming(state,error);
+    }
   }
 
-  rejectIncoming(){
-    if(!this.incoming)return;
-    control(this.channel,{t:"file-reject",id:this.incoming.meta.id,reason:"declined"});
+  rejectIncoming(reason="declined"){
+    const state=this.incoming;
+    if(!state)return;
     this.incoming=null;
+    try{control(this.channel,{t:"file-reject",id:state.meta.id,reason})}catch{}
+    state.sink?.abort().catch(()=>{});
   }
 
   cancelActive(){
     const active=this.outgoing||this.incoming;
-    if(!active)return;
+    if(!active||active.finishing)return;
     const activeId=active.meta.id;
-    control(this.channel,{t:"cancel",id:activeId});
-    if(this.outgoing?.meta.id===activeId){clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null}
-    if(this.incoming?.meta.id===activeId){const incoming=this.incoming;this.incoming=null;incoming.sink?.abort()}
+    try{control(this.channel,{t:"cancel",id:activeId})}catch{}
+    if(this.outgoing?.meta.id===activeId){clearTimeout(this.outgoing.offerTimer);this.outgoing.cancelled=true;this.outgoing.wakeCredit?.();this.outgoing=null;this.emit("cancelled",{direction:"send",id:activeId})}
+    if(this.incoming?.meta.id===activeId){const incoming=this.incoming;this.incoming=null;incoming.sink?.abort().catch(()=>{});this.emit("cancelled",{direction:"receive",id:activeId})}
   }
 
   rate(state,loaded){
