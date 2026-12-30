@@ -2,7 +2,7 @@
 
 ## Signaling
 
-Protocol envelope version `v=2`. Messages contain `v`, `room`, `from`, `seq`, `ts`, `type`, `payload` and `sig`. HMAC-SHA256 signs the ordered envelope fields. Timestamp rejects messages older than two minutes (assuming reasonably synchronized device clocks). Duplicate sequence numbers per sender are ignored, without assuming that asynchronous signature verification preserves arrival order.
+Protocol envelope version `v=3`. The signed envelope is encrypted with AES-GCM using a key derived from the shared session secret, a random 12-byte IV, and the topic as associated data. MQTT QoS 0 transports the encoded IV and ciphertext over secure WebSocket. Messages contain `v`, `room`, `from`, `seq`, `ts`, `type`, `payload` and `sig`. HMAC-SHA256 signs the ordered envelope fields. Timestamp rejects messages older than two minutes (assuming reasonably synchronized device clocks). Duplicate sequence numbers per sender are ignored, without assuming that asynchronous signature verification preserves arrival order.
 
 - `hello`: room presence, local device identifier, optional response marker, and a fresh connection-attempt epoch
 - `offer`: targeted RTCSessionDescription
